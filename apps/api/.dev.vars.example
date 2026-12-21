@@ -1,0 +1,14 @@
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_PUBLISHABLE_KEY=sb_publishable_replace_me
+DATABASE_URL=postgresql://nutriflow_app:replace_me@db.your-project.supabase.co:5432/postgres
+OPENAI_API_KEY=replace_me
+OPENAI_MODEL=gpt-5.6-luna
+OFF_USER_AGENT=NutriFlow/0.1 (student project; contact@example.com)
+APP_ORIGIN=http://localhost:5173
+
+
+# A3 remains disabled unless explicitly selected in an isolated environment.
+# EDUCATION_ISKRA_MODE=real
+# ISKRA_API_ORIGIN=https://partner.example.invalid
+# ISKRA_OUTBOUND_KEY=replace_with_independent_server_secret_at_least_32_characters
+# ISKRA_INBOUND_KEY=replace_with_another_independent_server_secret_at_least_32_characters

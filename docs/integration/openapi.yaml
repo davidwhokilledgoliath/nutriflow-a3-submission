@@ -1,0 +1,547 @@
+openapi: 3.1.0
+info:
+  title: NutriFlow × Iskra — Cooking & Food Literacy
+  version: 0.4.0
+  description: Final Assignment 3 staging contract. Four inter-application operations.
+    Browser-facing educational and teacher forms remain internal.
+x-technical-status: final
+x-operational-rules:
+  timeouts: 5 seconds for redemption/review/snapshot; 8 seconds for association including one callback capped at
+    5 seconds (1-second connect).
+  privacy: Collective recipe only. No students, health information, personal meals or browser-exposed application
+    keys/grants. Do not log request bodies, tokens or codes.
+  auth: Independent random directional bearer keys (at least 32 characters). All non-redemption operations additionally
+    require X-Activity-Grant. Iskra hashes stored codes/grants; NutriFlow stores the active grant server-side behind
+    RLS. Grants expire after 24 hours and Iskra checks current ownership on every use.
+  units: Accept source units as documented. Normalise kg/g and l/ml exactly before nutritional calculation. For
+    counts/domestic measures, require a documented metric equivalent; never invent weight or density. Review corrections
+    remain separate from original source context.
+  recovery: Stable workspace ID, immutable analysis ID and submission key survive failures. Renew access without
+    interpretation. Client retains an attempt key/fingerprint, never the code, for safe redemption replay. Partner
+    outages must not affect personal nutrition features. After a lost association acknowledgement, the client may
+    reconcile delivery using a grant-scoped review that matches the exact activity and confirmed analysis.
+  scope: One teacher, one activity, one recipe and one immutable analysis/feedback. 20 ingredients and 100 servings;
+    Iskra records beyond these limits remain valid locally but cannot enter the initial integration.
+servers:
+- url: https://iskra.alwaysdata.net/a3-staging
+  description: Iskra staging operations
+tags:
+- name: Iskra
+- name: NutriFlow
+paths:
+  /api/integration/v1/activity-grants/redeem:
+    post:
+      operationId: redeemActivityGrant
+      tags:
+      - Iskra
+      description: Exchange a secure activity code for structured recipe context. Codes are 192-bit, five-minute
+        and single-use. Replay the same code and random key after a lost response; a different key is rejected.
+        Persist binding/grant before nutrition calls. A fresh code/key renews an existing owner/adult/activity binding
+        without replacing work. The bearer code delegates access; it does not prove equal human identity across
+        accounts.
+      security:
+      - ApplicationBearer: []
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema: &id001
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Grant'
+        '400': &id002
+          description: Invalid input
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401': &id003
+          description: Application authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403': &id004
+          description: Expired, consumed or unauthorised access
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404': &id005
+          description: Unavailable resource or disabled integration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409': &id006
+          description: Version, binding or idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413': &id007
+          description: Request exceeds 16 KiB
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422': &id008
+          description: Unsupported recipe or missing metric conversion
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429': &id009
+          description: Request limit reached; retry after Retry-After
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500': &id010
+          description: Internal failure; no sensitive details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502': &id011
+          description: Partner failure or timeout
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503': &id012
+          description: Configuration or temporary service failure
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RedeemRequest'
+  /api/integration/v1/activities/{activityId}/analysis:
+    post:
+      operationId: associateConfirmedAnalysis
+      tags:
+      - Iskra
+      description: NutriFlow first commits an immutable snapshot and pending-delivery state. Iskra validates current
+        teacher ownership, grant and activity version, retrieves the snapshot from the configured NutriFlow origin
+        over HTTPS, validates it and commits the association. No SQL transaction or PHP session lock spans the callback.
+        Initial status is pending_review and comment null. Duplicate matching submissions return existing state;
+        changed analysis/key/version conflicts. Retry failed callbacks with the same saved identifiers. Editing/replacing
+        an already confirmed activity is deferred.
+      security:
+      - ApplicationBearer: []
+        ActivityGrant: []
+      parameters:
+      - name: activityId
+        in: path
+        required: true
+        schema: &id013
+          type: string
+          minLength: 1
+          maxLength: 100
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema: *id001
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Review'
+        '400': *id002
+        '401': *id003
+        '403': *id004
+        '404': *id005
+        '409': *id006
+        '413': *id007
+        '422': *id008
+        '429': *id009
+        '500': *id010
+        '502': *id011
+        '503': *id012
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Association'
+  /api/integration/v1/activities/{activityId}/review:
+    get:
+      operationId: getPedagogicalReview
+      tags:
+      - Iskra
+      description: Retrieve durable teacher feedback for the associated analysis. Check current teacher ownership
+        and unexpired grant. Expired access requires a fresh teacher code. NutriFlow retains cached feedback with
+        explicit stale/unavailable status if refresh fails.
+      security:
+      - ApplicationBearer: []
+        ActivityGrant: []
+      parameters:
+      - name: activityId
+        in: path
+        required: true
+        schema: *id013
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Review'
+        '400': *id002
+        '401': *id003
+        '403': *id004
+        '404': *id005
+        '409': *id006
+        '413': *id007
+        '422': *id008
+        '429': *id009
+        '500': *id010
+        '502': *id011
+        '503': *id012
+  /api/integration/v1/analyses/{analysisId}:
+    get:
+      servers:
+      - url: https://nutriflow-a3-staging.davi-furtado-df.workers.dev
+        description: NutriFlow staging snapshot operation
+      operationId: getConfirmedAnalysis
+      tags:
+      - NutriFlow
+      description: Iskra retrieves only the confirmed educational snapshot matching its directional application
+        key and the current locally bound unexpired grant. Never return owner IDs, personal diary data, raw source
+        snapshots or access credentials. No reverse callback is made from this endpoint.
+      security:
+      - ApplicationBearer: []
+        ActivityGrant: []
+      parameters:
+      - name: analysisId
+        in: path
+        required: true
+        schema: *id001
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Analysis'
+        '400': *id002
+        '401': *id003
+        '403': *id004
+        '404': *id005
+        '409': *id006
+        '413': *id007
+        '422': *id008
+        '429': *id009
+        '500': *id010
+        '502': *id011
+        '503': *id012
+components:
+  securitySchemes:
+    ApplicationBearer:
+      type: http
+      scheme: bearer
+      description: Server-only directional application credential; never a Supabase JWT.
+    ActivityGrant:
+      type: apiKey
+      in: header
+      name: X-Activity-Grant
+  schemas:
+    StructuredIngredient:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 150
+        quantity: &id015
+          type: number
+          exclusiveMinimum: 0
+          maximum: 100000
+        unit:
+          type: string
+          enum:
+          - g
+          - kg
+          - ml
+          - l
+          - unit
+          - tsp
+          - tbsp
+          - cup
+      required:
+      - name
+      - quantity
+      - unit
+    Recipe:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 150
+        instructions:
+          type: string
+          maxLength: 10000
+        ingredients:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/StructuredIngredient'
+      required:
+      - title
+      - instructions
+      - ingredients
+    Activity:
+      type: object
+      additionalProperties: false
+      properties:
+        id: *id013
+        workshopRef: *id013
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        task:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        servings:
+          type: integer
+          minimum: 1
+          maximum: 100
+        version:
+          type: integer
+          minimum: 1
+        recipe:
+          $ref: '#/components/schemas/Recipe'
+      required:
+      - id
+      - workshopRef
+      - title
+      - task
+      - servings
+      - version
+      - recipe
+    RedeemRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          pattern: ^[a-f0-9]{48}$
+          minLength: 48
+          maxLength: 48
+      required:
+      - code
+    Grant:
+      type: object
+      additionalProperties: false
+      properties:
+        grantRef:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        adultRef: *id013
+        expiresAt: &id016
+          type: string
+          format: date-time
+        activity:
+          $ref: '#/components/schemas/Activity'
+      required:
+      - grantRef
+      - adultRef
+      - expiresAt
+      - activity
+    Nutrients:
+      type: object
+      additionalProperties: false
+      properties:
+        kcal: &id014
+          type: number
+          minimum: 0
+          maximum: 100000
+        proteinG: *id014
+        carbohydrateG: *id014
+        fatG: *id014
+      required:
+      - kcal
+      - proteinG
+      - carbohydrateG
+      - fatG
+    Ingredient:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        quantity: *id015
+        unit:
+          type: string
+          enum:
+          - g
+          - ml
+        source:
+          type: string
+          enum:
+          - open_food_facts
+          - portfir_insa
+          - usda_food_data_central
+        sourceRef:
+          type: string
+          minLength: 1
+          maxLength: 200
+        sourceUrl:
+          type: string
+          format: uri
+          pattern: ^https://
+        retrievedAt: *id016
+        basis:
+          type: string
+          enum:
+          - 100g
+          - 100ml
+        per100:
+          $ref: '#/components/schemas/Nutrients'
+        totals:
+          $ref: '#/components/schemas/Nutrients'
+      required:
+      - name
+      - quantity
+      - unit
+      - source
+      - sourceRef
+      - sourceUrl
+      - retrievedAt
+      - basis
+      - per100
+      - totals
+    Analysis:
+      type: object
+      additionalProperties: false
+      properties:
+        id: *id001
+        activityId: *id013
+        version:
+          type: integer
+          const: 1
+        status:
+          type: string
+          const: confirmed
+        confirmedAt: *id016
+        servings:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 100
+        items:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/Ingredient'
+        totals:
+          $ref: '#/components/schemas/Nutrients'
+        perServing:
+          $ref: '#/components/schemas/Nutrients'
+      required:
+      - id
+      - activityId
+      - version
+      - status
+      - confirmedAt
+      - servings
+      - items
+      - totals
+      - perServing
+    Association:
+      type: object
+      additionalProperties: false
+      properties:
+        analysisId: *id001
+        analysisVersion:
+          type: integer
+          const: 1
+        activityVersion:
+          type: integer
+          minimum: 1
+      required:
+      - analysisId
+      - analysisVersion
+      - activityVersion
+    Review:
+      type: object
+      additionalProperties: false
+      properties:
+        activityId: *id013
+        analysisId: *id001
+        status:
+          type: string
+          enum:
+          - pending_review
+          - reviewed
+        comment:
+          type:
+          - string
+          - 'null'
+          maxLength: 2000
+        version:
+          type: integer
+          minimum: 1
+        updatedAt: *id016
+      required:
+      - activityId
+      - analysisId
+      - status
+      - comment
+      - version
+      - updatedAt
+      allOf:
+      - if:
+          properties:
+            status:
+              const: pending_review
+        then:
+          properties:
+            comment:
+              type: 'null'
+        else:
+          properties:
+            comment:
+              type: string
+              minLength: 1
+    Error:
+      type: object
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 100
+        message:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        requestId:
+          type: string
+          minLength: 1
+          maxLength: 100
+      required:
+      - code
+      - message
+      - requestId

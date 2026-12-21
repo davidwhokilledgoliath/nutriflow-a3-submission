@@ -1,0 +1,228 @@
+-- NutriFlow MVP initial schema for Supabase PostgreSQL.
+-- Supabase manages auth.users; the application never stores password hashes.
+
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
+CREATE TYPE public.user_focus AS ENUM ('wellness', 'fitness');
+CREATE TYPE public.meal_type AS ENUM ('breakfast', 'lunch', 'dinner', 'snack', 'other');
+CREATE TYPE public.draft_status AS ENUM ('interpreting', 'review', 'confirmed', 'failed', 'expired');
+CREATE TYPE public.nutrition_source AS ENUM ('open_food_facts', 'manual');
+
+CREATE TABLE public.user_profiles (
+    user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    display_name text,
+    focus public.user_focus NOT NULL,
+    timezone text NOT NULL DEFAULT 'Europe/Lisbon',
+    onboarding_completed_at timestamptz,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT user_profiles_name_chk CHECK (display_name IS NULL OR length(btrim(display_name)) BETWEEN 1 AND 80),
+    CONSTRAINT user_profiles_timezone_chk CHECK (length(btrim(timezone)) BETWEEN 1 AND 64)
+);
+
+CREATE TABLE public.nutrition_goals (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    calories_kcal integer NOT NULL,
+    protein_g numeric(8,2) NOT NULL DEFAULT 0,
+    carbohydrate_g numeric(8,2) NOT NULL DEFAULT 0,
+    fat_g numeric(8,2) NOT NULL DEFAULT 0,
+    effective_from date NOT NULL,
+    effective_to date,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT nutrition_goals_calories_chk CHECK (calories_kcal BETWEEN 1 AND 20000),
+    CONSTRAINT nutrition_goals_protein_chk CHECK (protein_g BETWEEN 0 AND 2000),
+    CONSTRAINT nutrition_goals_carbohydrate_chk CHECK (carbohydrate_g BETWEEN 0 AND 3000),
+    CONSTRAINT nutrition_goals_fat_chk CHECK (fat_g BETWEEN 0 AND 2000),
+    CONSTRAINT nutrition_goals_dates_chk CHECK (effective_to IS NULL OR effective_to >= effective_from),
+    UNIQUE (id, user_id)
+);
+
+CREATE UNIQUE INDEX nutrition_goals_one_active_uq ON public.nutrition_goals (user_id) WHERE effective_to IS NULL;
+ALTER TABLE public.nutrition_goals ADD CONSTRAINT nutrition_goals_no_overlap_excl
+    EXCLUDE USING gist (user_id WITH =, daterange(effective_from, effective_to, '[]') WITH &&);
+CREATE INDEX nutrition_goals_history_idx ON public.nutrition_goals (user_id, effective_from DESC);
+
+CREATE TABLE public.meal_drafts (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    status public.draft_status NOT NULL DEFAULT 'interpreting',
+    input_text text NOT NULL,
+    meal_type public.meal_type NOT NULL DEFAULT 'other',
+    eaten_at timestamptz NOT NULL DEFAULT now(),
+    llm_model text,
+    prompt_version text,
+    error_code text,
+    version integer NOT NULL DEFAULT 1,
+    expires_at timestamptz NOT NULL DEFAULT (now() + interval '24 hours'),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT meal_drafts_input_chk CHECK (length(btrim(input_text)) BETWEEN 1 AND 4000),
+    CONSTRAINT meal_drafts_version_chk CHECK (version > 0),
+    CONSTRAINT meal_drafts_expiry_chk CHECK (expires_at > created_at),
+    CONSTRAINT meal_drafts_error_chk CHECK ((status = 'failed') = (error_code IS NOT NULL)),
+    UNIQUE (id, user_id)
+);
+CREATE INDEX meal_drafts_user_recent_idx ON public.meal_drafts (user_id, created_at DESC);
+
+CREATE TABLE public.meal_draft_items (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    draft_id uuid NOT NULL REFERENCES public.meal_drafts(id) ON DELETE CASCADE,
+    position smallint NOT NULL,
+    interpreted_name text NOT NULL,
+    display_name text NOT NULL,
+    ambiguity text,
+    quantity numeric(10,3) NOT NULL,
+    unit text NOT NULL,
+    selected_candidate_id uuid,
+    manual_calories_kcal numeric(10,2),
+    manual_protein_g numeric(10,2),
+    manual_carbohydrate_g numeric(10,2),
+    manual_fat_g numeric(10,2),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT meal_draft_items_position_chk CHECK (position >= 0),
+    CONSTRAINT meal_draft_items_name_chk CHECK (length(btrim(display_name)) BETWEEN 1 AND 200),
+    CONSTRAINT meal_draft_items_ambiguity_chk CHECK (ambiguity IS NULL OR length(ambiguity) <= 500),
+    CONSTRAINT meal_draft_items_quantity_chk CHECK (quantity > 0),
+    CONSTRAINT meal_draft_items_unit_chk CHECK (length(btrim(unit)) BETWEEN 1 AND 30),
+    CONSTRAINT meal_draft_items_manual_nutrients_chk CHECK (
+        (manual_calories_kcal IS NULL OR manual_calories_kcal >= 0) AND
+        (manual_protein_g IS NULL OR manual_protein_g >= 0) AND
+        (manual_carbohydrate_g IS NULL OR manual_carbohydrate_g >= 0) AND
+        (manual_fat_g IS NULL OR manual_fat_g >= 0)
+    ),
+    UNIQUE (draft_id, position),
+    UNIQUE (id, draft_id)
+);
+
+CREATE TABLE public.meal_draft_candidates (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    draft_item_id uuid NOT NULL REFERENCES public.meal_draft_items(id) ON DELETE CASCADE,
+    source public.nutrition_source NOT NULL,
+    source_ref text,
+    source_url text,
+    product_name text NOT NULL,
+    brand text,
+    serving_basis text NOT NULL DEFAULT '100g',
+    calories_kcal_per_100 numeric(10,2),
+    protein_g_per_100 numeric(10,2),
+    carbohydrate_g_per_100 numeric(10,2),
+    fat_g_per_100 numeric(10,2),
+    confidence numeric(4,3),
+    retrieved_at timestamptz NOT NULL DEFAULT now(),
+    source_snapshot jsonb NOT NULL DEFAULT '{}'::jsonb,
+    CONSTRAINT meal_draft_candidates_source_chk CHECK (source = 'manual' OR (source_ref IS NOT NULL AND source_url IS NOT NULL)),
+    CONSTRAINT meal_draft_candidates_basis_chk CHECK (serving_basis IN ('100g', '100ml')),
+    CONSTRAINT meal_draft_candidates_nutrients_chk CHECK (
+        (calories_kcal_per_100 IS NULL OR calories_kcal_per_100 >= 0) AND
+        (protein_g_per_100 IS NULL OR protein_g_per_100 >= 0) AND
+        (carbohydrate_g_per_100 IS NULL OR carbohydrate_g_per_100 >= 0) AND
+        (fat_g_per_100 IS NULL OR fat_g_per_100 >= 0)
+    ),
+    CONSTRAINT meal_draft_candidates_confidence_chk CHECK (confidence IS NULL OR confidence BETWEEN 0 AND 1),
+    UNIQUE (draft_item_id, source, source_ref),
+    UNIQUE (id, draft_item_id)
+);
+
+ALTER TABLE public.meal_draft_items ADD CONSTRAINT meal_draft_items_selected_candidate_fk
+    FOREIGN KEY (selected_candidate_id, id) REFERENCES public.meal_draft_candidates(id, draft_item_id)
+    ON DELETE SET NULL (selected_candidate_id);
+
+CREATE TABLE public.meals (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    source_draft_id uuid,
+    name text NOT NULL,
+    meal_type public.meal_type NOT NULL DEFAULT 'other',
+    eaten_at timestamptz NOT NULL,
+    version integer NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT meals_name_chk CHECK (length(btrim(name)) BETWEEN 1 AND 120),
+    CONSTRAINT meals_version_chk CHECK (version > 0),
+    CONSTRAINT meals_owner_draft_fk FOREIGN KEY (source_draft_id, user_id)
+        REFERENCES public.meal_drafts(id, user_id) ON DELETE SET NULL (source_draft_id),
+    UNIQUE (id, user_id),
+    UNIQUE (source_draft_id)
+);
+CREATE INDEX meals_user_eaten_idx ON public.meals (user_id, eaten_at DESC, id DESC);
+
+CREATE TABLE public.meal_items (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    meal_id uuid NOT NULL REFERENCES public.meals(id) ON DELETE CASCADE,
+    position smallint NOT NULL,
+    name text NOT NULL,
+    quantity numeric(10,3) NOT NULL,
+    unit text NOT NULL,
+    source public.nutrition_source NOT NULL,
+    source_ref text,
+    source_url text,
+    source_retrieved_at timestamptz,
+    source_snapshot jsonb NOT NULL DEFAULT '{}'::jsonb,
+    calories_kcal numeric(10,2) NOT NULL,
+    protein_g numeric(10,2) NOT NULL,
+    carbohydrate_g numeric(10,2) NOT NULL,
+    fat_g numeric(10,2) NOT NULL,
+    calories_kcal_per_100 numeric(10,2),
+    protein_g_per_100 numeric(10,2),
+    carbohydrate_g_per_100 numeric(10,2),
+    fat_g_per_100 numeric(10,2),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT meal_items_position_chk CHECK (position >= 0),
+    CONSTRAINT meal_items_name_chk CHECK (length(btrim(name)) BETWEEN 1 AND 200),
+    CONSTRAINT meal_items_quantity_chk CHECK (quantity > 0),
+    CONSTRAINT meal_items_unit_chk CHECK (length(btrim(unit)) BETWEEN 1 AND 30),
+    CONSTRAINT meal_items_source_chk CHECK (source = 'manual' OR (source_ref IS NOT NULL AND source_url IS NOT NULL AND source_retrieved_at IS NOT NULL)),
+    CONSTRAINT meal_items_nutrients_chk CHECK (
+        calories_kcal >= 0 AND protein_g >= 0 AND carbohydrate_g >= 0 AND fat_g >= 0 AND
+        (calories_kcal_per_100 IS NULL OR calories_kcal_per_100 >= 0) AND
+        (protein_g_per_100 IS NULL OR protein_g_per_100 >= 0) AND
+        (carbohydrate_g_per_100 IS NULL OR carbohydrate_g_per_100 >= 0) AND
+        (fat_g_per_100 IS NULL OR fat_g_per_100 >= 0)
+    ),
+    UNIQUE (meal_id, position)
+);
+CREATE INDEX meal_items_meal_idx ON public.meal_items (meal_id);
+
+CREATE TABLE public.idempotency_keys (
+    user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    operation text NOT NULL,
+    key text NOT NULL,
+    request_hash bytea NOT NULL,
+    response_status integer,
+    response_body jsonb,
+    resource_id uuid,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL DEFAULT (now() + interval '24 hours'),
+    PRIMARY KEY (user_id, operation, key),
+    CONSTRAINT idempotency_keys_operation_chk CHECK (length(btrim(operation)) BETWEEN 1 AND 80),
+    CONSTRAINT idempotency_keys_key_chk CHECK (length(btrim(key)) BETWEEN 8 AND 200),
+    CONSTRAINT idempotency_keys_status_chk CHECK (response_status IS NULL OR response_status BETWEEN 100 AND 599),
+    CONSTRAINT idempotency_keys_expiry_chk CHECK (expires_at > created_at)
+);
+
+CREATE VIEW public.meal_totals AS
+SELECT m.id AS meal_id, m.user_id, m.eaten_at,
+    COALESCE(SUM(mi.calories_kcal), 0)::numeric(12,2) AS calories_kcal,
+    COALESCE(SUM(mi.protein_g), 0)::numeric(12,2) AS protein_g,
+    COALESCE(SUM(mi.carbohydrate_g), 0)::numeric(12,2) AS carbohydrate_g,
+    COALESCE(SUM(mi.fat_g), 0)::numeric(12,2) AS fat_g
+FROM public.meals m JOIN public.meal_items mi ON mi.meal_id = m.id
+GROUP BY m.id, m.user_id, m.eaten_at;
+
+-- Direct browser table access is disabled. The Worker validates the Supabase JWT,
+-- scopes every query by user_id and performs multi-table writes transactionally.
+ALTER TABLE public.user_profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.nutrition_goals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.meal_drafts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.meal_draft_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.meal_draft_candidates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.meals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.meal_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.idempotency_keys ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM anon, authenticated;
+

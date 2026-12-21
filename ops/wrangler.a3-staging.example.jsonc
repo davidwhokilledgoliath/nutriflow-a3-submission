@@ -1,0 +1,57 @@
+// TEMPLATE ONLY. Replace all placeholder origins/bindings in an ignored local copy before any authorised deploy.
+{
+  "$schema": "../apps/api/node_modules/wrangler/config-schema.json",
+  "name": "nutriflow-a3-staging",
+  "workers_dev": true,
+  "preview_urls": false,
+  "main": "../apps/api/src/index.ts",
+  "compatibility_date": "2026-11-15",
+  "compatibility_flags": [
+    "nodejs_compat",
+    "fetch_redirect_error"
+  ],
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "invocation_logs": false
+    }
+  },
+  "vars": {
+    "APP_ORIGIN": "https://nutriflow-staging.example.invalid",
+    "SUPABASE_URL": "https://example-project.supabase.co",
+    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_replace_me",
+    "EDUCATION_ISKRA_MODE": "real",
+    "ISKRA_API_ORIGIN": "https://iskra.alwaysdata.net",
+    "ISKRA_API_BASE_PATH": "/a3-staging"
+  },
+  "secrets": {
+    "required": [
+      "ISKRA_INBOUND_KEY",
+      "ISKRA_OUTBOUND_KEY"
+    ]
+  },
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "00000000000000000000000000000000"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "MEAL_DRAFT_LIMIT",
+      "namespace_id": "200000003",
+      "simple": {
+        "limit": 4,
+        "period": 60
+      }
+    }
+  ],
+  "assets": {
+    "directory": "../apps/web/dist",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/api/*"
+    ],
+    "not_found_handling": "single-page-application"
+  }
+}

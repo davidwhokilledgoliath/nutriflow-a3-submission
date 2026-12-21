@@ -1,0 +1,22 @@
+node_modules/
+.pnpm-store/
+dist/
+.wrangler/
+coverage/
+playwright-report/
+test-results/
+tmp/pdfs/
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+*.local
+*.log
+.DS_Store
+Thumbs.db
+
+
+# Operator-specific A3 staging configuration; no secrets belong in its vars.
+ops/*.local.jsonc
